@@ -41,4 +41,14 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(app.p,'ROOT',Path(tmp)),
     assert post.call_count==2
     md=client.post('/parse',files={'file':('a.md','# 見出し'.encode())}).json()['id']
     assert wait(client,md)['body']=='# 見出し' and post.call_count==2
+    res=client.post('/v1/ocr',files=files,data={'output':'markdown'})
+    assert res.headers['x-job-id']==id and res.text==client.get(f'/results/{id}/markdown').text
+    assert 'mock' in res.text and f'/results/{id}/figures/' in res.text
+    assert post.call_count==2
+    res=client.post('/v1/ocr',files={'file':('new.txt','日本語の本文'.encode())})
+    assert res.status_code==200 and res.text=='日本語の本文'
+    assert res.headers['content-type'].startswith('text/markdown')
+    with patch.object(app,'process',side_effect=lambda job: time.sleep(2)):
+        res=client.post('/v1/ocr',files={'file':('slow.txt',b'slow')},data={'timeout':1})
+        assert res.status_code==202 and client.get(res.json()['markdown_url']).status_code==409
     print('API OK')

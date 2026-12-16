@@ -1,3 +1,6 @@
+import asyncio
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import PlainTextResponse, JSONResponse
 import json
 import sqlite3
 import threading
@@ -174,3 +177,46 @@ def example():
     from fastapi import Response
     from sample import sample
     return Response(sample(),media_type='application/pdf',headers={'Content-Disposition':'attachment; filename=sample.pdf'})
+
+
+class MarkdownResponse(PlainTextResponse):
+    media_type = 'text/markdown'
+
+
+@app.get('/results/{id}/markdown', response_class=MarkdownResponse)
+def markdown(id: str):
+    """完了したジョブのMarkdownを取得します。"""
+    job = lookup(id)
+    headers = {'X-Job-Id': id, 'Content-Location': f'/results/{id}/markdown'}
+    if job['state'] == 'failed':
+        raise HTTPException(422, job['message'], headers=headers)
+    if job['state'] != 'done':
+        raise HTTPException(409, job['message'], headers=headers)
+    folder = p.ROOT / id
+    body = (folder / 'content.md').read_text(encoding='utf-8')
+    report = json.loads((folder / 'content.json').read_text(encoding='utf-8'))
+    headers['X-Warning-Count'] = str(len(report['warnings']))
+    for figure in report['figures']:
+        path = figure['path']
+        body = body.replace(f']({path})', f'](/results/{id}/{path})')
+    return MarkdownResponse(body, headers=headers)
+
+
+@app.post('/v1/ocr', response_class=MarkdownResponse,
+          responses={202: {'description': '処理中。Locationから進捗を取得できます。'}})
+async def ocr(file: UploadFile, mode: Literal['fast', 'standard', 'full'] = Form('standard'),
+              output: Literal['markdown'] = Form('markdown'),
+              timeout: int = Form(300, ge=1, le=3600)):
+    """解析の完了を待ち、Markdownを返します。"""
+    job = await run_in_threadpool(parse, file, mode)
+    id = job['id']
+    deadline = time.monotonic() + timeout
+    while job['state'] in ('queued', 'running'):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return JSONResponse({'id': id, 'state': job['state'],
+                                 'markdown_url': f'/results/{id}/markdown'},
+                                status_code=202, headers={'Location': f'/jobs/{id}', 'X-Job-Id': id})
+        await asyncio.sleep(min(.25, remaining))
+        job = await run_in_threadpool(lookup, id)
+    return await run_in_threadpool(markdown, id)

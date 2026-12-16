@@ -40,6 +40,21 @@ MD、TXT、CSVは文字だけを読み込みます。参照先の画像は取得
 
 ## APIと保存
 
+### 1回のリクエストでMarkdownを取得する
+
+```sh
+curl -fsS -F file=@sample.pdf -F mode=standard \
+  http://127.0.0.1:18765/v1/ocr
+```
+
+成功時は HTTP 200 で本文を直接返します（text/markdown、UTF-8）。mode は省略すると standard です。output=markdown も指定できます。生成した図表のリンクはAPIサーバーのルートからの相対パスです。画像も手元に保存する場合はZIPを使ってください。
+
+- X-Job-Id にジョブIDが入ります。X-Warning-Count が1以上なら GET /results/{id} の warnings で図表解析の失敗などを確認できます。
+- 待ち時間は既定で300秒です。フォームの timeout で1〜3600秒を指定できます。待ち時間を超えても処理は続き、HTTP 202 とジョブID、markdown_url を含むJSONを返します。自動保存時はHTTP 200を確認してください。
+- GET /results/{id}/markdown で過去のジョブも取得できます。処理中は409、解析失敗時は422、存在しないIDは404です。
+
+### 非同期で登録して結果を取得する
+
 ```sh
 base=http://127.0.0.1:18765
 curl -fsS "$base/sample.pdf" -o sample.pdf
