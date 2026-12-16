@@ -1,0 +1,11 @@
+.env
+__pycache__/
+.env.*
+!.env.example
+.DS_Store
+data/
+*.sqlite*
+*.zip
+*.pdf
+*.onnx
+*.pem
