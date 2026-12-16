@@ -1,0 +1,25 @@
+services:
+  parser:
+    build: .
+    ports:
+      - "127.0.0.1:${PORT:-18765}:8000"
+    volumes:
+      - data:/data
+    environment:
+      LITELLM_BASE_URL: ${LITELLM_BASE_URL:-}
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+      LITELLM_MODEL: ${LITELLM_MODEL:-gpt6.2-terra}
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/jobs', timeout=4)"]
+      interval: 30s
+      start_period: 15s
+      timeout: 6s
+volumes:
+  data:
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${OCR_SUBNET:-10.217.84.0/28}
