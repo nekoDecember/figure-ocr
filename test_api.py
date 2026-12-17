@@ -22,7 +22,7 @@ def wait(client,id):
         state=client.get('/jobs/'+id).json()['state']
         assert state!='failed'
         if state=='done':
-            return client.get('/results/'+id).json()
+            return client.get('/results/'+id+'?preview=true').json()
         time.sleep(.5)
     raise TimeoutError()
 
@@ -34,21 +34,32 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(app.p,'ROOT',Path(tmp)),
     id=client.post('/parse',files=files).json()['id']
     result=wait(client,id)
     assert result['figures'][0]['usage']['total_tokens']==123
-    assert client.post('/parse',files=files).json()['id']==id
-    assert post.call_count==1
+    assert not list((Path(tmp)/id).glob('original.*'))
     rerun=client.post('/reanalyze',params={'id':id}).json()['id']
     assert wait(client,rerun)['figures'][0]['analysis']['description']=='mock'
-    assert post.call_count==2
-    md=client.post('/parse',files={'file':('a.md','# 見出し'.encode())}).json()['id']
-    assert wait(client,md)['body']=='# 見出し' and post.call_count==2
-    res=client.post('/v1/ocr',files=files,data={'output':'markdown'})
-    assert res.headers['x-job-id']==id and res.text==client.get(f'/results/{id}/markdown').text
-    assert 'mock' in res.text and f'/results/{id}/figures/' in res.text
-    assert post.call_count==2
+    assert client.get('/results/'+rerun+'/download').status_code==200
+    assert client.get('/jobs/'+rerun).status_code==404
+    res=client.post('/v1/ocr',files=files)
+    assert 'mock' in res.text and 'data:image/png;base64,' in res.text
+    assert not (Path(tmp)/res.headers['x-job-id']).exists()
+    assert client.get('/results/'+id+'/markdown').text==res.text
+    assert client.get('/jobs/'+id).status_code==404
+    assert post.call_count==3 and not list(Path(tmp).glob('*.json'))
+    md=client.post('/parse',files={'file':('a.md',b'# test')}).json()['id']
+    wait(client,md)
+    assert client.get('/results/'+md).json()['body']=='# test'
+    assert client.get('/jobs/'+md).status_code==404
     res=client.post('/v1/ocr',files={'file':('new.txt','日本語の本文'.encode())})
     assert res.status_code==200 and res.text=='日本語の本文'
     assert res.headers['content-type'].startswith('text/markdown')
-    with patch.object(app,'process',side_effect=lambda job: time.sleep(2)):
+    process=app.process
+    with patch.object(app,'process',side_effect=lambda job: (time.sleep(1.2),process(job))):
         res=client.post('/v1/ocr',files={'file':('slow.txt',b'slow')},data={'timeout':1})
         assert res.status_code==202 and client.get(res.json()['markdown_url']).status_code==409
+    slow=res.json()['id']
+    wait(client,slow)
+    app.db('update jobs set expires=0')
+    app.expire()
+    assert client.get('/jobs').json()['jobs']==[]
+    assert not list(Path(tmp).glob('*/original.*'))
     print('API OK')

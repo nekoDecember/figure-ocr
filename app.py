@@ -1,3 +1,5 @@
+import base64
+from starlette.background import BackgroundTask
 import asyncio
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, JSONResponse
@@ -19,6 +21,7 @@ import pipeline as p
 
 def db(sql,params=()):
     with closing(sqlite3.connect(p.ROOT/'jobs.sqlite',timeout=15)) as conn:
+        conn.execute("pragma secure_delete=on")
         conn.row_factory=sqlite3.Row
         rows=conn.execute(sql,params).fetchall()
         conn.commit()
@@ -37,9 +40,8 @@ def process(job):
     def update(msg):
         db('update jobs set message=? where id=?',(msg,job['id']))
     if job['parent']:
-        original=p.ROOT/job['parent']
+        original=folder
         r=json.loads((original/'content.json').read_text())
-        shutil.copytree(original/'figures',folder/'figures',dirs_exist_ok=True)
         r['warnings']=r['extraction_warnings']
         r['extraction_warnings']=r['warnings'].copy()
         for f in r['figures']:
@@ -68,8 +70,19 @@ def process(job):
             z.write(path,path.relative_to(folder))
 
 
-def worker():
-    while True:
+def discard(id):
+    db('delete from jobs where id=?',(id,))
+    shutil.rmtree(p.ROOT/id, ignore_errors=True)
+
+
+def expire():
+    for row in db("select id from jobs where expires<=?", (time.time(),)):
+        discard(row['id'])
+
+
+def worker(stop):
+    while not stop.is_set():
+        expire()
         jobs=db("select * from jobs where state='queued' order by rowid limit 1")
         if not jobs:
             time.sleep(.3)
@@ -82,18 +95,39 @@ def worker():
         except Exception as e:
             traceback.print_exc()
             state,message='failed','解析に失敗しました（'+type(e).__name__+'）。'
-        db('update jobs set state=?,message=? where id=?',(state,message,j['id']))
+        folder = p.ROOT/j['id']
+        for original in folder.glob('original.*'):
+            original.unlink(missing_ok=True)
+        if state=='failed':
+            shutil.rmtree(folder, ignore_errors=True)
+        db('update jobs set state=?,message=?,expires=? where id=?',(state,message,time.time()+600,j['id']))
 
 
 @asynccontextmanager
 async def lifespan(app):
-    db('create table if not exists jobs(id text primary key,name,ext,mode,signature,parent,state,message)')
+    db('create table if not exists jobs(id text primary key,name,ext,mode,signature,parent,state,message,expires)')
+    if 'expires' not in {c['name'] for c in db('pragma table_info(jobs)')}:
+        db('alter table jobs add column expires real')
     db("update jobs set state='queued' where state='running'")
-    threading.Thread(target=worker,daemon=True).start()
-    yield
+    db("update jobs set expires=? where state in ('done','failed') and expires is null",(time.time(),))
+    stop=threading.Event()
+    thread=threading.Thread(target=worker,args=(stop,),daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(3)
 
 
 app=FastAPI(lifespan=lifespan)
+
+
+@app.middleware('http')
+async def no_store(request, call_next):
+    response=await call_next(request)
+    response.headers['Cache-Control']='no-store'
+    return response
 
 
 @app.get('/')
@@ -115,9 +149,13 @@ def enqueue(name,ext,mode,signature='',parent='',data=None):
     id=uuid.uuid4().hex
     folder=p.ROOT/id
     folder.mkdir()
+    if parent:
+        original=p.ROOT/parent
+        shutil.copytree(original/'figures',folder/'figures')
+        shutil.copyfile(original/'content.json',folder/'content.json')
     if data is not None:
         (folder/('original'+ext)).write_bytes(data)
-    db("insert into jobs values(?,?,?,?,?,?,'queued','待機中')",(id,name,ext,mode,signature,parent))
+    db("insert into jobs values(?,?,?,?,?,?,'queued','待機中',null)",(id,name,ext,mode,signature,parent))
     return lookup(id)
 
 
@@ -130,13 +168,7 @@ def parse(file:UploadFile,mode:Literal['fast','standard','full']=Form('standard'
     data=file.file.read(50*1024*1024+1)
     if not data or len(data)>50*1024*1024:
         raise HTTPException(400,'空のファイルや50 MiBを超えるファイルは解析できません。')
-    sig=p.digest(data)+ext+mode+p.digest((p.MODEL+p.URL+p.PROMPT).encode())
-    existing=db("select * from jobs where signature=? and state='done' order by rowid desc limit 1",(sig,))
-    if existing:
-        cached=json.loads((p.ROOT/existing[0]['id']/'content.json').read_text())
-        if not any('error' in item for item in cached['figures']):
-            return existing[0]
-    return enqueue(name,ext,mode,sig,data=data)
+    return enqueue(name,ext,mode,data=data)
 
 
 @app.post('/reanalyze')
@@ -148,19 +180,27 @@ def reanalyze(id:str):
 
 
 @app.get('/results/{id}')
-def result(id:str):
-    lookup(id)
+def result(id:str, preview:bool=False):
+    job=lookup(id)
     path=p.ROOT/id/'content.json'
     if not path.exists():
         raise HTTPException(409,'抽出中です。')
-    return FileResponse(path)
+    cleanup = BackgroundTask(discard,id) if not preview and job['state']=='done' else None
+    return FileResponse(path,background=cleanup)
+
+
+@app.delete('/jobs/{id}',status_code=204)
+def remove(id:str):
+    if lookup(id)['state'] not in ('done','failed'):
+        raise HTTPException(409,'処理中です。')
+    discard(id)
 
 
 @app.get('/results/{id}/download')
 def download(id:str):
     if lookup(id)['state']!='done':
         raise HTTPException(409)
-    return FileResponse(p.ROOT/id/'result.zip',filename='result.zip')
+    return FileResponse(p.ROOT/id/'result.zip',filename='result.zip',background=BackgroundTask(discard,id))
 
 
 @app.get('/results/{id}/figures/{name}')
@@ -187,8 +227,9 @@ class MarkdownResponse(PlainTextResponse):
 def markdown(id: str):
     """完了したジョブのMarkdownを取得します。"""
     job = lookup(id)
-    headers = {'X-Job-Id': id, 'Content-Location': f'/results/{id}/markdown'}
+    headers = {'X-Job-Id': id}
     if job['state'] == 'failed':
+        discard(id)
         raise HTTPException(422, job['message'], headers=headers)
     if job['state'] != 'done':
         raise HTTPException(409, job['message'], headers=headers)
@@ -198,7 +239,9 @@ def markdown(id: str):
     headers['X-Warning-Count'] = str(len(report['warnings']))
     for figure in report['figures']:
         path = figure['path']
-        body = body.replace(f']({path})', f'](/results/{id}/{path})')
+        encoded = base64.b64encode((folder / path).read_bytes()).decode('ascii')
+        body = body.replace(f']({path})', f'](data:image/png;base64,{encoded})')
+    discard(id)
     return MarkdownResponse(body, headers=headers)
 
 

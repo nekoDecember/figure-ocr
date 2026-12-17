@@ -140,10 +140,6 @@ seriesは系列名nameとpointsの配列を持ち、各点はx,y,sourceを持ち
 
 
 def analyze(data,force=False):
-    key=digest((URL+MODEL+PROMPT).encode()+data)
-    cache=ROOT/(key+'.json')
-    if not force and cache.exists():
-        return json.loads(cache.read_text()),True,{}
     content=[dict(type='text',text=PROMPT),dict(type='image_url',image_url=dict(url='data:image/png;base64,'+base64.b64encode(data).decode()))]
     headers={}
     if os.getenv('LITELLM_API_KEY'):
@@ -156,7 +152,6 @@ def analyze(data,force=False):
     result=json.loads(raw.removeprefix('```json').removeprefix('```').removesuffix('```'))
     if not isinstance(result,dict) or not isinstance(result.get('description'),str):
         raise ValueError('invalid response')
-    save(cache,json.dumps(result,ensure_ascii=False))
     return result,False,response.get('usage',{})
 
 

@@ -38,7 +38,7 @@ def run():
             return httpx.Response(200,request=httpx.Request('POST',url),json={'choices':[{'message':{'content':'{"description":"test"}'}}]})
         with patch.object(p,'ROOT',root), patch.object(httpx,'post',side_effect=mock) as post:
             assert p.analyze(crop)[0]['description']=='test'
-            assert p.analyze(crop)[1] and post.call_count==1
+            assert not p.analyze(crop)[1] and post.call_count==2
         (root/'office.txt').write_text('Document example')
         for ext in ['doc','docx','xls','xlsx','ppt','pptx']:
             if ext.startswith('xls'):

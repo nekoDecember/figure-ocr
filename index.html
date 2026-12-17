@@ -5,9 +5,9 @@
 </style>
 <main><header><h1>文書と図表の抽出</h1><a href="/sample.pdf">折れ線グラフのサンプルを取得</a></header>
 <form id="form"><div class="row"><input name="file" type="file" required><select name="mode" id="mode"><option value="standard">標準（図表のみ）</option><option value="fast">高速（本文のみ）</option><option value="full">全ページ解析</option></select><button type="submit">解析する</button></div>
-<p id="status"></p><small>PDF、Word、Excel、PowerPoint、画像、Markdown、TXT、CSV に対応。上限は50 MiBです。</small></form>
+<p id="status"></p><small>PDF、Word、Excel、PowerPoint、画像、Markdown、TXT、CSV に対応。上限は50 MiBです。結果はダウンロード後、または完了から10分後に削除します。</small></form>
 <section id="output" hidden><div class="row"><h2 id="title"></h2><a hidden id="zip">結果をダウンロード</a></div><p id="notice"></p><div id="details"></div></section>
-<section><div class="row"><h2>最近の解析</h2><a href="/docs">API仕様</a></div><div id="history"></div></section></main>
+<section><div class="row"><h2>一時保存中の解析</h2><a href="/docs">API仕様</a></div><div id="history"></div></section></main>
 <script>
 const el=id=>document.getElementById(id)
 function add(parent,type,txt){let n=document.createElement(type);n.textContent=txt;parent.append(n);return n}
@@ -34,6 +34,7 @@ async function show(id){
  current=id
  const j=await (await fetch('/jobs/'+id)).json()
  if(current!==id)return
+ if(!j.id){el('output').hidden=true;refresh();return}
  refresh()
  el('output').hidden=false;el('title').textContent=j.name+' ・ '+j.message
  const d=el('details'),url='/results/'+id
@@ -41,7 +42,7 @@ async function show(id){
  d.replaceChildren();el('notice').textContent=''
  if(j.state!=='done' && j.state!=='failed')setTimeout(()=>{if(current===id)show(id)},1200)
  if(j.state!=='done'&&!j.message.startsWith('画像を解析'))return
- const r=await (await fetch(url)).json()
+ const r=await (await fetch(url+'?preview=true')).json()
  if(current!==id)return
  el('notice').textContent=r.warnings.join('　')
  add(d,'small','画像 '+r.figures.length+'件　'+Object.entries(r.seconds).map(([k,v])=>({ocr:'OCR',layout:'領域検出',extract_total:'抽出合計',llm:'LLM'})[k]+' '+v.toFixed(2)+'秒').join('　'))

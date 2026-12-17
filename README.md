@@ -36,7 +36,7 @@ MD、TXT、CSVは文字だけを読み込みます。参照先の画像は取得
 - LITELLM_API_KEY に認証キーを設定します。キーを画面や結果に記録しません。
 - LITELLM_MODEL は画像を受け取れるモデルの登録名です。初期値は gpt6.2-terra です。
 
-設定後は、処理済みの履歴から画像だけ再送できます。再解析は画像キャッシュを使わず、新しいジョブを作ります。送信先の料金とデータの取り扱いを確認してください。未設定なら検出画像を保存するだけです。
+未取得の画像は再解析できます。外部LLMでの保存については接続先の設定を確認してください。
 
 ## APIと保存
 
@@ -47,11 +47,11 @@ curl -fsS -F file=@sample.pdf -F mode=standard \
   http://127.0.0.1:18765/v1/ocr
 ```
 
-成功時は HTTP 200 で本文を直接返します（text/markdown、UTF-8）。mode は省略すると standard です。output=markdown も指定できます。生成した図表のリンクはAPIサーバーのルートからの相対パスです。画像も手元に保存する場合はZIPを使ってください。
+成功時は HTTP 200 でMarkdownを返します。図表はPNGのデータURIとして埋め込みます。標準モードが初期設定です。
 
-- X-Job-Id にジョブIDが入ります。X-Warning-Count が1以上なら GET /results/{id} の warnings で図表解析の失敗などを確認できます。
+- X-Warning-Count は警告の件数です。詳細が必要な場合は非同期APIでJSONを取得してください。
 - 待ち時間は既定で300秒です。フォームの timeout で1〜3600秒を指定できます。待ち時間を超えても処理は続き、HTTP 202 とジョブID、markdown_url を含むJSONを返します。自動保存時はHTTP 200を確認してください。
-- GET /results/{id}/markdown で過去のジョブも取得できます。処理中は409、解析失敗時は422、存在しないIDは404です。
+- GET /results/{id}/markdown で未取得のMarkdownを取得できます。
 
 ### 非同期で登録して結果を取得する
 
@@ -62,12 +62,19 @@ curl -F file=@sample.pdf -F mode=standard "$base/parse"
 # 応答のidを指定
 id=...
 curl "$base/jobs/$id"
-curl "$base/results/$id"
+curl "$base/results/$id?preview=true"
 curl -f "$base/results/$id/download" -o result.zip
-curl -X POST "$base/reanalyze?id=$id"
 ```
 
-1ファイル50 MiBまで。PDFは250ページまで。SQLiteと単一ワーカーで順番に処理し、再起動後は中断したジョブを先頭から再実行します。本文抽出後は画像解析中でもJSONを取得できます。ZIPにはcontent.md、content.jsonと切り出したPNGを収めます。Officeでは本文の後にページ別の図表をまとめます。PDFでは各ページ末尾に図表を置きます。原本と処理結果、画像解析キャッシュは名前付きボリュームに残り、自動削除しません。
+1ファイル50 MiB、PDFは250ページまで。対象は .doc .docx .ppt .pptx .xls .xlsx .pdf .jpg .jpeg .png .webp .bmp .tif .tiff .md .txt .csv です。
+
+### 保存期間
+
+Composeでは一時領域を使います。原本は処理終了時に削除し、文書と画像の解析結果をキャッシュしません。コンテナの停止でジョブも消えます。旧版の名前付きボリュームは切り離し、過去のデータは自動削除しません。
+
+- 同期APIは応答を作成した時点で結果と履歴を削除します。通信が切れた場合は再送が必要です。
+- 非同期とHTTP 202の結果は、完了後にJSON・Markdown・ZIPのどれかを取得すると削除します。削除後は404になります。複数形式が必要ならZIPを選んでください。
+- 画面やJSONの ?preview=true はプレビューです。未取得の結果と失敗履歴は完了から10分後にワーカーが削除します。他の処理中は削除が遅れることがあります。DELETE /jobs/{id} で完了・失敗したジョブをすぐに削除できます。
 
 seconds.extract_total はOCR・領域検出を含む抽出時間です。seconds.llm は別計測です。初回はモデル読込時間を含みます。画像単位のusageは接続先が返す場合のみ記録します。推定値には estimated を付けるよう指示しますが、数値の正確さは保証されません。原図と照合してください。
 
@@ -81,4 +88,4 @@ docker compose logs --tail 30
 docker compose down
 ```
 
-テストは合成したグラフ、画像、Office文書、Markdownを使い、外部LLMへの通信は模擬します。停止後もボリュームは残ります。
+テストは合成したグラフ、画像、Office文書、Markdownを使い、外部LLMへの通信は模擬します。
