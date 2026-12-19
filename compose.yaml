@@ -1,12 +1,23 @@
+x-proxy: &proxy
+  http_proxy: &http ${http_proxy:-${HTTP_PROXY:-}}
+  HTTP_PROXY: *http
+  https_proxy: &https ${https_proxy:-${HTTPS_PROXY:-${http_proxy:-${HTTP_PROXY:-}}}}
+  HTTPS_PROXY: *https
+  no_proxy: &direct "${NO_PROXY:-}${NO_PROXY:+,}${no_proxy:-}${no_proxy:+,}localhost,127.0.0.1,::1,figure-ocr,litellm,host.docker.internal,host.lima.internal"
+  NO_PROXY: *direct
+
 services:
   parser:
-    build: .
+    build:
+      context: .
+      args: *proxy
     ports:
       - "127.0.0.1:${PORT:-18765}:8000"
     tmpfs:
       - /data:uid=1000,gid=1000,mode=0700,size=1g
       - /tmp:mode=1777,size=512m
     environment:
+      <<: *proxy
       HOME: /tmp
       LITELLM_BASE_URL: ${LITELLM_BASE_URL:-}
       LITELLM_API_KEY: ${LITELLM_API_KEY:-}

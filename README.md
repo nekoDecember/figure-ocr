@@ -2,21 +2,49 @@
 
 本文は直接抽出し、スキャンにはOCRを使います。標準モードでは、図や表と判定した領域だけを切り出します。LiteLLMの設定は任意です。
 
-## GitHubから起動する
+## Dockerで起動する
 
-リポジトリにアクセスできるアカウントでGitHubに認証し、Docker Composeを用意します。GitHubの「Code」からZIPで取得した場合は、解凍したフォルダで最後のコマンドだけを実行します。
-
-Python、LibreOffice、Tesseract（日英）、AnyDoc、PyMuPDF、HeronのONNXモデルはイメージに含まれます。初回ビルドにはインターネット接続が必要です。
+Docker Compose v2以降を使います。Python、LibreOffice、Tesseract（日英）、AnyDoc、Heronはイメージに含まれます。GitHubからZIPを取得した場合は解凍したフォルダで作業してください。
 
 ```sh
 git clone https://github.com/nekoDecember/figure-ocr.git
 cd figure-ocr
+```
+
+### 既存の共有ネットワークで使う場合
+
+初回だけ次の設定をします。既に `.env` がある場合は上書きせず、見本から必要な行を追記してください。
+
+```sh
+cp -n .env.company.example .env
+docker network inspect bridge-common --format '{{.Name}}'
+```
+
+- ネットワーク名が `bridge_common` の場合は `.env` の `OCR_NETWORK=bridge_common` に変更します。ネットワークは既存のものを指定してください。Composeは作成・削除しません。
+- `COMPOSE_FILE=compose.company.yaml` を設定すると共有ネットワーク用の構成を使います。起動時に追加のオプションは不要です。
+- 外向きの通信にプロキシが必要なら、シェルまたは `.env` に `HTTP_PROXY` と必要に応じて `HTTPS_PROXY` を設定します。小文字の設定が優先されます。HTTPS用を省略した場合はHTTP用を使います。ビルド時と実行時の両方に反映します。
+- 同じネットワークのLiteLLMには `LITELLM_BASE_URL=http://litellm:4000/v1` のように指定します。別名なら `NO_PROXY` にホスト名を追加します。大文字と小文字の除外リストを結合し、localhost、figure-ocr、litellm などは常に除外します。
+- 初回ビルドではDocker Hub、Debian、PyPI、Hugging Faceへの接続が必要です。ベースイメージの取得に失敗する場合はDocker Engine側のプロキシ設定も確認してください。ビルド中は共有ネットワークのDNS名に依存せず、ビルダーから到達できるプロキシを指定してください。
+
+### 起動と更新
+
+専用ネットワークで単独利用する場合は `.env` なしでここから始められます。
+
+```sh
 docker compose up -d --build --wait
 ```
 
-単体版のComposeを使う環境では、以下のコマンドも含めて `docker compose` を `docker-compose` に読み替えてください。
+[画面](http://127.0.0.1:18765/) ・ [API仕様](http://127.0.0.1:18765/docs)
 
-[画面](http://127.0.0.1:18765/)でサンプルPDFをダウンロードして標準モードで解析します。[API仕様](http://127.0.0.1:18765/docs)も利用できます。認証はなく、初期設定はホスト内に限定しています。信頼できる資料だけを使ってください。Dockerの既存ネットワークと重なる場合は .env の OCR_SUBNET で別の空き範囲を指定できます。
+共有ネットワークに参加している別のコンテナは次のように呼び出せます。呼び出し元にもプロキシが設定されている場合は `NO_PROXY` に `figure-ocr` を追加してください。
+
+```sh
+curl --noproxy figure-ocr -fsS -F file=@sample.pdf -F output=json http://figure-ocr:8000/v1/ocr
+```
+
+ホスト側は127.0.0.1のみで待ち受けます。APIに認証はありません。同じ共有ネットワークのコンテナからは一時保存中の結果も取得できるため、接続元を信頼できる環境で使用してください。専用ネットワークを使う場合のみ `OCR_SUBNET` でサブネットを変更できます。
+
+更新は `git pull --ff-only` の後に同じ起動コマンドを実行します。停止は `docker compose down` です。単体版のComposeでは `docker compose` を `docker-compose` に読み替えてください。
 
 ## 解析モード
 
@@ -30,7 +58,7 @@ MD、TXT、CSVは文字だけを読み込みます。参照先の画像は取得
 
 ## 画像解析を有効にする
 
-接続先は利用者が管理する既存のLiteLLMまたはOpenAI互換APIです。モデル自体は同梱しません。.env.example を .env にコピーし、接続先と必要な場合はキーを設定してから `docker compose up -d --wait` で反映します。
+接続先は利用者が管理する既存のLiteLLMまたはOpenAI互換APIです。モデル自体は同梱しません。既存の .env を使うか、なければ .env.example を .env にコピーし、接続先と必要な場合はキーを設定してから `docker compose up -d --wait` で反映します。
 
 - LITELLM_BASE_URL にはコンテナから到達できるURLを指定します。例は http://host.docker.internal:4000/v1 です。Colimaの場合は host.lima.internal 等、環境に合わせて変更してください。末尾に /chat/completions が追加されます。
 - LITELLM_API_KEY に認証キーを設定します。キーを画面や結果に記録しません。

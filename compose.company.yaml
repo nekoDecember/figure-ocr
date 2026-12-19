@@ -1,0 +1,13 @@
+services:
+  parser:
+    extends:
+      file: compose.yaml
+      service: parser
+    networks:
+      default:
+        aliases: [figure-ocr]
+
+networks:
+  default:
+    external: true
+    name: ${OCR_NETWORK:-bridge-common}

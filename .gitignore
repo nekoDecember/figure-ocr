@@ -9,3 +9,5 @@ data/
 *.pdf
 *.onnx
 *.pem
+
+!.env.company.example
