@@ -1,4 +1,5 @@
-import base64
+import document
+import hashlib
 from starlette.background import BackgroundTask
 import asyncio
 from fastapi.concurrency import run_in_threadpool
@@ -49,6 +50,9 @@ def process(job):
                 f.pop(key,None)
     else:
         r=p.extract(folder/('original'+job['ext']),job['mode'],update)
+        with (folder/('original'+job['ext'])).open('rb') as src:
+            digest=hashlib.file_digest(src,'sha256').hexdigest()
+        r['document']=dict(id='sha256:'+digest,filename=job['name'],format=job['ext'][1:])
         r['extraction_warnings']=r['warnings'].copy()
     r['model']=p.MODEL if p.URL else None
     p.publish(folder,r)
@@ -66,7 +70,8 @@ def process(job):
     r['seconds']['llm']=time.monotonic()-start
     p.publish(folder,r)
     with zipfile.ZipFile(folder/'result.zip','w',zipfile.ZIP_DEFLATED) as z:
-        for path in [folder/'content.json',folder/'content.md',*(folder/'figures').glob('*.png')]:
+        z.write(folder/'document.json','content.json')
+        for path in [folder/'content.md',*(folder/'figures').glob('*.png')]:
             z.write(path,path.relative_to(folder))
 
 
@@ -180,9 +185,9 @@ def reanalyze(id:str):
 
 
 @app.get('/results/{id}')
-def result(id:str, preview:bool=False):
+def result(id:str, preview:bool=False, output:Literal['legacy','json']='legacy'):
     job=lookup(id)
-    path=p.ROOT/id/'content.json'
+    path=p.ROOT/id/('document.json' if output=='json' else 'content.json')
     if not path.exists():
         raise HTTPException(409,'抽出中です。')
     cleanup = BackgroundTask(discard,id) if not preview and job['state']=='done' else None
@@ -225,6 +230,15 @@ class MarkdownResponse(PlainTextResponse):
 
 @app.get('/results/{id}/markdown', response_class=MarkdownResponse)
 def markdown(id: str):
+    return deliver(id, "markdown")
+
+
+@app.get("/results/{id}/text", response_class=PlainTextResponse)
+def plain(id: str):
+    return deliver(id, "text")
+
+
+def deliver(id, output):
     """完了したジョブのMarkdownを取得します。"""
     job = lookup(id)
     headers = {'X-Job-Id': id}
@@ -234,32 +248,37 @@ def markdown(id: str):
     if job['state'] != 'done':
         raise HTTPException(409, job['message'], headers=headers)
     folder = p.ROOT / id
-    body = (folder / 'content.md').read_text(encoding='utf-8')
-    report = json.loads((folder / 'content.json').read_text(encoding='utf-8'))
-    headers['X-Warning-Count'] = str(len(report['warnings']))
-    for figure in report['figures']:
-        path = figure['path']
-        encoded = base64.b64encode((folder / path).read_bytes()).decode('ascii')
-        body = body.replace(f']({path})', f'](data:image/png;base64,{encoded})')
+    doc = json.loads((folder / 'document.json').read_text())
+    headers['X-Warning-Count'] = str(len(doc['warnings']))
+    if output == 'zip':
+        return FileResponse(folder/'result.zip',filename='result.zip',headers=headers,
+                            background=BackgroundTask(discard,id))
+    if output == 'json':
+        response=JSONResponse(doc,headers=headers)
+    elif output == 'text':
+        response=PlainTextResponse(document.render(doc,plain=True),headers=headers)
+    else:
+        response=MarkdownResponse(document.render(doc),headers=headers)
     discard(id)
-    return MarkdownResponse(body, headers=headers)
+    return response
 
 
 @app.post('/v1/ocr', response_class=MarkdownResponse,
-          responses={202: {'description': '処理中。Locationから進捗を取得できます。'}})
+          responses={200:{'content':{'application/json':{},'text/plain':{},'application/zip':{}}},202: {'description': '処理中。Locationから進捗を取得できます。'}})
 async def ocr(file: UploadFile, mode: Literal['fast', 'standard', 'full'] = Form('standard'),
-              output: Literal['markdown'] = Form('markdown'),
+              output: Literal['markdown','json','text','zip'] = Form('markdown'),
               timeout: int = Form(300, ge=1, le=3600)):
-    """解析の完了を待ち、Markdownを返します。"""
+    """Markdown、構造化JSON、テキスト、ZIPから出力を選択します。"""
     job = await run_in_threadpool(parse, file, mode)
     id = job['id']
     deadline = time.monotonic() + timeout
     while job['state'] in ('queued', 'running'):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return JSONResponse({'id': id, 'state': job['state'],
+            url=f'/results/{id}'+{'markdown':'/markdown','json':'?output=json','text':'/text','zip':'/download'}[output]
+            return JSONResponse({'result_url':url,'id': id, 'state': job['state'],
                                  'markdown_url': f'/results/{id}/markdown'},
                                 status_code=202, headers={'Location': f'/jobs/{id}', 'X-Job-Id': id})
         await asyncio.sleep(min(.25, remaining))
         job = await run_in_threadpool(lookup, id)
-    return await run_in_threadpool(markdown, id)
+    return await run_in_threadpool(deliver, id, output)

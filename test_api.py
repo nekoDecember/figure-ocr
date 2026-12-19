@@ -14,7 +14,7 @@ def mock(url,headers,timeout,json):
     assert url=='http://test.invalid/v1/chat/completions'
     assert json['messages'][0]['content'][1]['image_url']['url'].startswith('data:image/png;base64,')
     return httpx.Response(200,request=httpx.Request('POST',url),
-        json={'choices':[{'message':{'content':'{"description":"mock"}'}}],'usage':{'total_tokens':123}})
+        json={'choices':[{'message':{'content':'{"description":"mock","type":"chart","series":[{"name":"A","points":[{"x":1,"y":2,"source":"estimated"}]}]}'}}],'usage':{'total_tokens':123}})
 
 
 def wait(client,id):
@@ -33,6 +33,9 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(app.p,'ROOT',Path(tmp)),
     files={'file':('test.pdf',sample())}
     id=client.post('/parse',files=files).json()['id']
     result=wait(client,id)
+    structured=client.get('/results/'+id+'?output=json&preview=true').json()
+    assert structured['blocks'][0]['unit']=='pt'
+    assert any(b['type']=='chart' for b in structured['blocks'])
     assert result['figures'][0]['usage']['total_tokens']==123
     assert not list((Path(tmp)/id).glob('original.*'))
     rerun=client.post('/reanalyze',params={'id':id}).json()['id']
@@ -40,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(app.p,'ROOT',Path(tmp)),
     assert client.get('/results/'+rerun+'/download').status_code==200
     assert client.get('/jobs/'+rerun).status_code==404
     res=client.post('/v1/ocr',files=files)
-    assert 'mock' in res.text and 'data:image/png;base64,' in res.text
+    assert '推定' in res.text and 'mock' in res.text and 'base64' not in res.text
     assert not (Path(tmp)/res.headers['x-job-id']).exists()
     assert client.get('/results/'+id+'/markdown').text==res.text
     assert client.get('/jobs/'+id).status_code==404
@@ -52,6 +55,19 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(app.p,'ROOT',Path(tmp)),
     res=client.post('/v1/ocr',files={'file':('new.txt','日本語の本文'.encode())})
     assert res.status_code==200 and res.text=='日本語の本文'
     assert res.headers['content-type'].startswith('text/markdown')
+    import hashlib, io, zipfile
+    source=b'# A\n## B\nBody\n\n| X | Y |\n|---|---|\n| 1 | 2 |'
+    upload={'file':('a.md',source)}
+    doc=client.post('/v1/ocr',files=upload,data={'output':'json'}).json()
+    assert doc['document']['id']=='sha256:'+hashlib.sha256(source).hexdigest()
+    assert doc['blocks'][2]['parent']=='b00002' and doc['blocks'][3]['data']['rows'][1]==['1','2']
+    assert client.post('/v1/ocr',files=upload,data={'output':'text'}).text.startswith('A')
+    archive=client.post('/v1/ocr',files=files,data={'output':'zip'})
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
+        obj=json.loads(z.read('content.json'))
+        fig=next(b for b in obj['blocks'] if b['extraction']=='vision_llm')
+        assert fig['page']==1 and fig['bbox'] and fig['asset'] in z.namelist()
+        assert b'figures/' in z.read('content.md')
     process=app.process
     with patch.object(app,'process',side_effect=lambda job: (time.sleep(1.2),process(job))):
         res=client.post('/v1/ocr',files={'file':('slow.txt',b'slow')},data={'timeout':1})

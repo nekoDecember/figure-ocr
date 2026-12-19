@@ -1,0 +1,159 @@
+"""Portable document blocks for citation, indexing and rendering."""
+import csv
+import io
+import re
+from pathlib import Path
+
+
+def table(rows):
+    def line(row):
+        return '| ' + ' | '.join(str(x).replace('|', r'\|').replace('\n',' ') for x in row) + ' |'
+    if not rows:
+        return ''
+    return '\n'.join([line(rows[0]), line(['---'] * len(rows[0])), *map(line, rows[1:])])
+
+
+def visual(f):
+    a = f.get('analysis') or {}
+    kind = str(a.get('type') or f['kind']).lower()
+    if 'chart' in kind or 'plot' in kind:
+        kind = 'chart'
+    elif kind not in ('diagram', 'table', 'page', 'picture'):
+        kind = f['kind']
+    warnings = a.get('warnings') or []
+    warnings = list(map(str,warnings)) if isinstance(warnings,list) else [str(warnings)]
+    if not a:
+        warnings.append('画像解析に失敗しました。' if f.get('error') else '画像の内容は未解析です。')
+    parts = [str(x) for x in (a.get('title'), a.get('description')) if x]
+    rows = a.get('rows')
+    if isinstance(rows,list) and rows and all(isinstance(row,list) for row in rows):
+        parts.append(table(rows))
+    points = []
+    series = a.get('series')
+    for group in series if isinstance(series,list) else []:
+        if not isinstance(group,dict) or not isinstance(group.get('points'),list):
+            continue
+        for point in group['points']:
+            if not isinstance(point,dict):
+                continue
+            source = {'printed':'明記','estimated':'推定'}.get(point.get('source'),'不明')
+            points.append([group.get('name',''), point.get('x'), point.get('y') if point.get('y') is not None else '不明', source])
+    if points:
+        parts.append(table([['系列', a.get('x_axis') or 'X', a.get('y_axis') or 'Y','値の根拠'], *points]))
+    edges = a.get('edges')
+    for edge in edges if isinstance(edges,list) else []:
+        if isinstance(edge,dict) and edge.get('from') and edge.get('to'):
+            parts.append(f"{edge['from']} → {edge['to']} {edge.get('label') or ''}".strip())
+    parts.extend('※ '+w for w in warnings)
+    return kind, '\n\n'.join(parts), warnings
+
+
+def build(report):
+    doc = report['document']
+    blocks, stack = [], []
+    doc['title'] = Path(doc['filename']).stem
+    doc['page_count'] = len(report['pages']) or None
+
+    def add(kind, content, page=None, extraction='native', level=None, **extra):
+        if level:
+            while stack and stack[-1]['level'] >= level:
+                stack.pop()
+            if not stack and not any(b['type']=='heading' for b in blocks):
+                doc['title'] = content
+        block = dict(id=f'b{len(blocks)+1:05}', type=kind, content=content,
+                     parent=stack[-1]['id'] if stack else None, page=page,
+                     extraction=extraction, level=level, bbox=None, data=None, warnings=[])
+        block.update(extra)
+        blocks.append(block)
+        if level:
+            stack.append(block)
+
+    def paragraphs(text, page=None, method='native', markdown=False):
+        if markdown:
+            text = re.sub(r'!\[([^\]]*)\]\([^)]*\)',r'\1',text)
+            text = re.sub(r'<img\b[^>]*>', '', text, flags=re.I)
+        lines = text.splitlines()
+        i = 0
+        pending = []
+        def flush():
+            if pending:
+                add('paragraph', '\n'.join(pending), page, method)
+                pending.clear()
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            heading = re.match(r'^(#{1,6})\s+(.+)',line) if markdown else None
+            if markdown and line.startswith(('```','~~~')):
+                flush()
+                start = i-1
+                while i < len(lines):
+                    i += 1
+                    if lines[i-1].startswith(line[:3]):
+                        break
+                add('code','\n'.join(lines[start:i]),page,method)
+            elif heading:
+                flush()
+                add('heading',heading[2],page,method,level=len(heading[1]))
+            elif markdown and '|' in line and i<len(lines) and re.fullmatch(r'[| :\t-]+',lines[i]) and '---' in lines[i]:
+                flush()
+                start = i-1
+                i += 1
+                while i<len(lines) and '|' in lines[i]:
+                    i += 1
+                rows = [[v.strip() for v in re.split(r'(?<!\\)\|',row.strip().strip('|'))]
+                        for row in [line,*lines[start+2:i]]]
+                add('table','\n'.join(lines[start:i]),page,method,data={'rows':rows})
+            elif line.strip():
+                pending.append(line)
+            else:
+                flush()
+        flush()
+
+    if doc['format']=='csv':
+        rows = list(csv.reader(io.StringIO(report['body'])))
+        add('table',table(rows),data={'rows':rows})
+    else:
+        paragraphs(report['body'],markdown=doc['format']!='txt')
+    # Office text and rendered pages do not share a reliable heading map.
+    stack.clear()
+    for page in report['pages']:
+        n = page['page']
+        native = report.get('native_blocks',{}).get(str(n),[])
+        if not native and (not report['body'] or page['ocr']):
+            paragraphs(page['text'],n,'ocr' if page['ocr'] else 'native')
+        ordered = [(b['bbox'][1]/b['size'][1], 'native', b) for b in native]
+        ordered.extend((f['box'][1]/page['image_size'][1], 'figure', f)
+                       for f in report['figures'] if f['page']==n)
+        for _, source, f in sorted(ordered,key=lambda item:item[0]):
+            if source=='native':
+                add('paragraph',f['content'],n,bbox=f['bbox'],page_size=f['size'],unit='pt')
+                continue
+            kind, content, warnings = visual(f)
+            add(kind,content,n,'vision_llm' if f.get('analysis') else 'layout',
+                bbox=f['box'], unit='px', image_size=page['image_size'], data=f.get('analysis'),
+                warnings=warnings, asset=f['path'])
+    return dict(schema_version='1.0', document=doc, blocks=blocks, warnings=report['warnings'],
+                mode=report['mode'],model=report['model'],seconds=report['seconds'])
+
+
+def render(doc, plain=False, assets=False):
+    lines = []
+    previous = None
+    for b in doc['blocks']:
+        if not plain and b['page'] and previous != b['page']:
+            lines.append(f"## {b['page']}ページ")
+        previous = b['page']
+        content = b['content']
+        if b['level'] and not plain:
+            content = '#' * b['level'] + ' ' + content
+        if 'asset' in b:
+            if assets:
+                lines.append(f"![{b['type']}]({b['asset']})")
+            if b['extraction']=='vision_llm':
+                content = '【画像のAI解析】\n' + content
+        if plain:
+            content = re.sub(r'^\|[ |:-]+\|$', '', content, flags=re.M)
+            content = re.sub(r'!?\[([^\]]*)\]\([^)]*\)',r'\1',content)
+            content = content.replace('**','').replace('```','').replace('|','\t')
+        lines.append(content)
+    return '\n\n'.join(lines)
