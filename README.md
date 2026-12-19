@@ -26,6 +26,14 @@ docker network inspect bridge_common --format '{{.Name}}'
 - 同じネットワークのLiteLLMには `LITELLM_BASE_URL=http://litellm:4000/v1` のように指定します。別名なら `NO_PROXY` にホスト名を追加します。大文字と小文字の除外リストを結合し、localhost、figure-ocr、litellm などは常に除外します。
 - 初回ビルドではDocker Hub、Debian、PyPI、Hugging Faceへの接続が必要です。ベースイメージの取得に失敗する場合はDocker Engine側のプロキシ設定も確認してください。ビルド中は共有ネットワークのDNS名に依存せず、ビルダーから到達できるプロキシを指定してください。
 
+### APIキーの設定
+
+会社用ComposeとLAN公開では `OCR_API_KEY` が必須です。単独構成の127.0.0.1では省略できます。初回は `openssl rand -hex 32` でキーを生成し、使用する `.env` の `OCR_API_KEY=` に設定します。LiteLLM用のキーとは分けてください。変更後は `docker compose up -d --wait` で反映します。
+
+- ブラウザのログイン画面ではユーザー名に `ocr`、パスワードにAPIキーを入力します。
+- APIは `X-API-Key` または `Authorization: Bearer` を使えます。以下のcurl例では、呼び出し元で `OCR_API_KEY` を環境変数に設定してください。Compose用の .env はシェルに自動で読み込まれません。
+- キーが違う場合はHTTP 401です。認証なしで開けるのは稼働確認用の `GET /healthz` だけです。共有キーを持つ人は他の人の一時結果も閲覧・削除できます。社内LANではHTTPS対応の既存プロキシなどで通信を保護してください。
+
 ### 社内LANから使う場合
 
 `bridge_common` はコンテナ間の通信用です。別のPCから使う場合は、Dockerホストに割り当てられた社内LAN側のIPv4アドレスを `.env` の `OCR_BIND_IP` に設定します。たとえばホストが `192.0.2.10` なら次のように設定します。例のIPは実際の値に置き換えてください。
@@ -43,8 +51,8 @@ PORT=18765
 
 ```sh
 base=http://192.0.2.10:18765
-curl --noproxy '*' -fsS "$base/" -o /dev/null
-printf 'OCR test' | curl --noproxy '*' -fsS -F 'file=@-;filename=test.txt' -F mode=fast "$base/v1/ocr"
+curl -H "X-API-Key: $OCR_API_KEY" --noproxy '*' -fsS "$base/" -o /dev/null
+printf 'OCR test' | curl -H "X-API-Key: $OCR_API_KEY" --noproxy '*' -fsS -F 'file=@-;filename=test.txt' -F mode=fast "$base/v1/ocr"
 ```
 
 画面は `$base/`、API仕様は `$base/docs` です。LAN側のIPだけで待ち受けると、ホスト自身からもそのIPでアクセスします。Docker EngineをWSL内で動かしている場合は、Windows側のLANアドレスを直接指定できないことがあります。Windows側の転送設定とファイアウォールも確認してください。
@@ -62,10 +70,10 @@ docker compose up -d --build --wait
 共有ネットワークに参加している別のコンテナは次のように呼び出せます。呼び出し元にもプロキシが設定されている場合は `NO_PROXY` に `figure-ocr` を追加してください。
 
 ```sh
-curl --noproxy figure-ocr -fsS -F file=@sample.pdf -F output=json http://figure-ocr:8000/v1/ocr
+curl -H "X-API-Key: $OCR_API_KEY" --noproxy figure-ocr -fsS -F file=@sample.pdf -F output=json http://figure-ocr:8000/v1/ocr
 ```
 
-既定ではホスト側は127.0.0.1のみで待ち受けます。APIに認証はありません。同じ共有ネットワークのコンテナからは一時保存中の結果も取得できるため、接続元を信頼できる環境で使用してください。専用ネットワークを使う場合のみ `OCR_SUBNET` でサブネットを変更できます。
+既定ではホスト側は127.0.0.1のみで待ち受けます。共有ネットワークではAPIキーを設定してください。専用ネットワークを使う場合のみ `OCR_SUBNET` でサブネットを変更できます。
 
 更新は `git pull --ff-only` の後に同じ起動コマンドを実行します。停止は `docker compose down` です。単体版のComposeでは `docker compose` を `docker-compose` に読み替えてください。
 
@@ -91,10 +99,17 @@ MD、TXT、CSVは文字だけを読み込みます。参照先の画像は取得
 
 ## APIと保存
 
+### 読み取り精度と処理時間
+
+- 標準・全ページモードでは小さな画像や文字認識の信頼度が低いページを拡大・コントラスト補正して読み直します。向きが疑わしい場合は90度ずつ回転し、最初の読み取りを含めて最大5回試します。再試行はローカル処理です。高速モードのOCRは1回です。
+- JSON の `ocr_pages` にページ番号、Tesseractの単語信頼度の文字数加重平均 `confidence`、試行回数 `attempts`、反時計回りの補正角度 `rotation` を記録します。信頼度は実際の正答率ではありません。補正した場合、図表の座標は補正後の画像が基準です。
+- 標準・全ページモードでは文字を直接抽出できるPDFの罫線付き表もセルに分けます。結合セル、複雑なレイアウト、罫線のない表では読み取りに限界があります。
+- DOCX、XLSX、PPTXのグラフに保存された系列値を `source=cached` として取得します。数値文字列をそのまま保持し、取得できた場合は参照式も記録します。元のブックの再計算や外部リンクの取得は行いません。保存値が古い場合や未収録の場合があります。画像解析と保存値は別ブロックなので、同じグラフを二重集計しないでください。
+
 ### 1回のリクエストでMarkdownを取得する
 
 ```sh
-curl -fsS -F file=@sample.pdf -F mode=standard \
+curl -H "X-API-Key: $OCR_API_KEY" -fsS -F file=@sample.pdf -F mode=standard \
   http://127.0.0.1:18765/v1/ocr
 ```
 
@@ -110,11 +125,11 @@ curl -fsS -F file=@sample.pdf -F mode=standard \
 ### Wikiに取り込む
 
 ```sh
-curl -fsS -F file=@sample.pdf -F output=json \
+curl -H "X-API-Key: $OCR_API_KEY" -fsS -F file=@sample.pdf -F output=json \
   http://127.0.0.1:18765/v1/ocr
 ```
 
-`schema_version` は `1.0` です。文書の情報は `document` に、読み取り順の要素は `blocks` に入ります。警告は文書と各ブロックの `warnings` を確認してください。
+`schema_version` は `1.1` です。文書の情報は `document` に、読み取り順の要素は `blocks` に入ります。警告は文書と各ブロックの `warnings` を確認してください。
 
 - `document.id` は原本のSHA-256です。改訂をまたぐ論理IDはWiki側で管理してください。filename、format、title、page_count も返します。タイトルは最初の見出し、なければ拡張子を除いたファイル名です。
 - `blocks[].id` は出力内の連番です。出典をたどるには、取り込み時のJSONを保存し、文書IDとブロックIDを組み合わせます。解析モードやバージョンで分割位置が変わる場合があります。
@@ -132,13 +147,13 @@ curl -fsS -F file=@sample.pdf -F output=json \
 
 ```sh
 base=http://127.0.0.1:18765
-curl -fsS "$base/sample.pdf" -o sample.pdf
-curl -F file=@sample.pdf -F mode=standard "$base/parse"
+curl -H "X-API-Key: $OCR_API_KEY" -fsS "$base/sample.pdf" -o sample.pdf
+curl -H "X-API-Key: $OCR_API_KEY" -F file=@sample.pdf -F mode=standard "$base/parse"
 # 応答のidを指定
 id=...
-curl "$base/jobs/$id"
-curl "$base/results/$id?preview=true"
-curl -f "$base/results/$id/download" -o result.zip
+curl -H "X-API-Key: $OCR_API_KEY" "$base/jobs/$id"
+curl -H "X-API-Key: $OCR_API_KEY" "$base/results/$id?preview=true"
+curl -H "X-API-Key: $OCR_API_KEY" -f "$base/results/$id/download" -o result.zip
 ```
 
 1ファイル50 MiB、PDFは250ページまで。対象は .doc .docx .ppt .pptx .xls .xlsx .pdf .jpg .jpeg .png .webp .bmp .tif .tiff .md .txt .csv です。
@@ -158,6 +173,7 @@ seconds.extract_total はOCR・領域検出を含む抽出時間です。seconds
 ```sh
 docker compose exec -T parser python verify.py
 docker compose exec -T parser python test_api.py
+docker compose exec -T parser python benchmark.py
 docker compose ps
 docker compose logs --tail 30
 docker compose down

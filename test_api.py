@@ -29,7 +29,14 @@ def wait(client,id):
 
 with tempfile.TemporaryDirectory() as tmp, patch.object(app.p,'ROOT',Path(tmp)), \
      patch.object(app.p,'URL','http://test.invalid/v1'),patch.object(httpx,'post',side_effect=mock) as post, \
-     TestClient(app.app) as client:
+     patch.object(app,'API_KEY',b'test-key'), TestClient(app.app) as client:
+    assert client.get('/healthz').status_code==200
+    for path in ['/','/docs','/jobs','/results/a','/sample.pdf']:
+        assert client.get(path).status_code==401
+    assert client.post('/v1/ocr',headers={'X-API-Key':'bad'}).status_code==401
+    assert client.get('/',auth=('ocr','test-key')).status_code==200
+    assert client.get('/jobs',headers={'Authorization':'Bearer test-key'}).status_code==200
+    client.headers['X-API-Key']='test-key'
     files={'file':('test.pdf',sample())}
     id=client.post('/parse',files=files).json()['id']
     result=wait(client,id)
@@ -79,3 +86,38 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(app.p,'ROOT',Path(tmp)),
     assert client.get('/jobs').json()['jobs']==[]
     assert not list(Path(tmp).glob('*/original.*'))
     print('API OK')
+
+from charts import extract_charts
+from document import visual
+
+xml = b"""<c:chartSpace xmlns:c="urn:charts"><c:ser>
+<c:tx><c:v>Sales</c:v></c:tx>
+<c:cat><c:strRef><c:strCache><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat>
+<c:val><c:numRef><c:f>Sheet1!B2:B4</c:f><c:numCache>
+<c:pt idx="0"><c:v>0</c:v></c:pt><c:pt idx="2"><c:v>-123.45</c:v></c:pt>
+</c:numCache></c:numRef></c:val></c:ser></c:chartSpace>"""
+with tempfile.TemporaryDirectory() as tmp:
+    for ext, root in [('pptx','ppt'),('xlsx','xl'),('docx','word')]:
+        path=Path(tmp)/('fixture.'+ext)
+        with zipfile.ZipFile(path,'w') as z:
+            z.writestr(root+'/charts/chart1.xml',xml)
+        chart,=extract_charts(path,[])
+        series=chart['series'][0]
+        assert series['formula']=='Sheet1!B2:B4'
+        assert series['points'][0]['y']=='0'
+        assert series['points'][1]==dict(index=2,x='Q3',y='-123.45',source='cached')
+        assert 'Office保存値' in visual(dict(analysis=chart,kind='chart'))[1]
+print('Charts OK')
+
+import pymupdf as pdf
+with pdf.open() as doc:
+    page=doc.new_page()
+    for i in range(4):
+        page.draw_line((50,50+i*40),(350,50+i*40))
+        page.draw_line((50+i*100,50),(50+i*100,170))
+    for i in range(3):
+        for j in range(3):
+            page.insert_text((60+j*100,70+i*40),f'cell-{i}-{j}')
+    blocks=app.p.native_blocks(doc[0],'standard')
+    assert any(b.get('rows') and b['rows'][2][1]=='cell-2-1' for b in blocks)
+print('PDF table OK')

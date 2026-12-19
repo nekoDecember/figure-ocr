@@ -19,13 +19,15 @@ services:
     environment:
       <<: *proxy
       HOME: /tmp
+      OCR_API_KEY: ${OCR_API_KEY:-}
+      OCR_BIND_IP: ${OCR_BIND_IP:-127.0.0.1}
       LITELLM_BASE_URL: ${LITELLM_BASE_URL:-}
       LITELLM_API_KEY: ${LITELLM_API_KEY:-}
       LITELLM_MODEL: ${LITELLM_MODEL:-gpt6.2-terra}
     restart: unless-stopped
     init: true
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/jobs', timeout=4)"]
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
       interval: 30s
       start_period: 15s
       timeout: 6s

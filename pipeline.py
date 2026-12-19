@@ -1,7 +1,8 @@
+from charts import extract_charts
+from recognition import recognize
 import document
 import base64
 import hashlib
-import io
 import json
 import os
 import subprocess
@@ -48,17 +49,6 @@ def render(page, scale=2):
     return Image.frombytes('RGB',(p.width,p.height),p.samples)
 
 
-def png(im):
-    out = io.BytesIO()
-    im.save(out,format='PNG')
-    return out.getvalue()
-
-
-def ocr(im):
-    return subprocess.run(['tesseract','stdin','stdout','-l','jpn+eng'], input=png(im),
-                          capture_output=True,check=True,timeout=90).stdout.decode().strip()
-
-
 def office_visuals(src):
     if not zipfile.is_zipfile(src):
         return True
@@ -68,6 +58,33 @@ def office_visuals(src):
         if src.suffix == '.pptx':
             return True
         return any(tag in z.read('word/document.xml') for tag in (b'<w:drawing', b'<w:pict', b'<w:tbl')) if src.suffix=='.docx' else False
+
+
+def native_blocks(page, mode):
+    size=[page.rect.width,page.rect.height]
+    tables=[]
+    if mode!='fast' and page.get_drawings():
+        try:
+            for table in page.find_tables(strategy='lines_strict').tables:
+                if table.row_count>=2 and table.col_count>=2:
+                    rows=table.extract()
+                    if sum(bool(cell) for row in rows for cell in row)>=4:
+                        tables.append((pdf.Rect(table.bbox),rows))
+        except (ValueError, RuntimeError, IndexError, TypeError):
+            tables=[]
+    blocks=[]
+    for b in page.get_text('blocks',sort=True):
+        if b[6] or not b[4].strip():
+            continue
+        box=pdf.Rect(b[:4])
+        if any(rect.contains(box) for rect,_ in tables):
+            continue
+        blocks.append(dict(content=b[4].strip(),bbox=list(box*page.rotation_matrix),size=size))
+    for rect,rows in tables:
+        rows=[[cell or '' for cell in row] for row in rows]
+        blocks.append(dict(content=document.table(rows),bbox=list(rect*page.rotation_matrix),
+                           size=size,rows=rows))
+    return blocks
 
 
 def pages(src, mode, report):
@@ -94,13 +111,11 @@ def pages(src, mode, report):
                 raise ValueError('暗号化されたPDFと250ページを超えるPDFには対応していません。')
             for page in doc:
                 text=page.get_text(sort=True).strip()
+                broken = text.count('�') > max(1,len(text)*.05)
                 visual=mode=='full' or not text or bool(page.get_image_info() or page.get_drawings())
-                scan=not text or any(pdf.Rect(i['bbox']).get_area()>page.rect.get_area()*.65 for i in page.get_image_info()) and len(text)<60
+                scan=broken or not text or any(pdf.Rect(i['bbox']).get_area()>page.rect.get_area()*.65 for i in page.get_image_info()) and len(text)<60
                 if not report['body'] and not scan:
-                    report.setdefault('native_blocks', {})[str(page.number+1)] = [
-                        dict(content=b[4].strip(),bbox=list(pdf.Rect(b[:4])*page.rotation_matrix),
-                             size=[page.rect.width,page.rect.height])
-                        for b in page.get_text('blocks',sort=True) if b[6]==0 and b[4].strip()]
+                    report.setdefault('native_blocks', {})[str(page.number+1)] = native_blocks(page,mode)
                 yield text, render(page,3 if scan else 2) if scan or (visual and mode!='fast') else None,scan
     else:
         with Image.open(src) as obj:
@@ -108,7 +123,10 @@ def pages(src, mode, report):
                 raise ValueError('画像は250枚までです。')
             for i in range(obj.n_frames):
                 obj.seek(i)
-                im=ImageOps.exif_transpose(obj).convert('RGB')
+                im=ImageOps.exif_transpose(obj).convert('RGBA')
+                background=Image.new('RGB', im.size, 'white')
+                background.paste(im,mask=im.getchannel('A'))
+                im=background
                 im.thumbnail((3200,3200))
                 yield '',im,True
 
@@ -116,17 +134,23 @@ def pages(src, mode, report):
 def extract(src,mode,update):
     start=time.monotonic()
     report=dict(body='',pages=[],warnings=[],mode=mode,figures=[],seconds={'ocr':0,'layout':0})
+    report['charts']=extract_charts(src,report['warnings'])
     figures=src.parent/'figures'
     figures.mkdir(exist_ok=True)
     for num,(text,im,scan) in enumerate(pages(src,mode,report),1):
         update(f'{num}ページ目を処理中')
+        quality=None
         if scan:
             t=time.monotonic()
-            recognized=ocr(im)
+            recognized,quality=recognize(im,retry=mode!='fast')
+            if quality['rotation']:
+                im=im.rotate(quality['rotation'],expand=True)
+            if quality['confidence']<78:
+                report['warnings'].append(f'{num}ページ目の文字認識に不確かな箇所があります。')
             text=recognized or text
             scan=bool(recognized)
             report['seconds']['ocr']+=time.monotonic()-t
-        report['pages'].append(dict(page=num,text=text,ocr=scan,image_size=list(im.size) if im else None))
+        report['pages'].append(dict(page=num,text=text,ocr=scan,quality=quality,image_size=list(im.size) if im else None))
         if im is None or mode=='fast':
             continue
         t=time.monotonic()
@@ -136,7 +160,7 @@ def extract(src,mode,update):
             path=f'figures/p{num:03}_{idx:02}.png'
             im.crop(box).save(src.parent/path)
             report['figures'].append(dict(page=num,kind=kind,box=box,path=path))
-    if mode=='standard' and not report['figures'] and report['pages']:
+    if mode=='standard' and not report['figures'] and not report['charts'] and report['pages']:
         report['warnings'].append('図表を検出できませんでした。見落としがある場合は全ページ解析をお試しください。')
     report['seconds']['extract_total']=time.monotonic()-start
     return report

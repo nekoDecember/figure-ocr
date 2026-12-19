@@ -3,6 +3,8 @@ services:
     extends:
       file: compose.yaml
       service: parser
+    environment:
+      OCR_API_KEY: ${OCR_API_KEY:?Set OCR_API_KEY in .env}
     networks:
       default:
         aliases: [figure-ocr]

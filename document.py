@@ -36,8 +36,8 @@ def visual(f):
         for point in group['points']:
             if not isinstance(point,dict):
                 continue
-            source = {'printed':'明記','estimated':'推定'}.get(point.get('source'),'不明')
-            points.append([group.get('name',''), point.get('x'), point.get('y') if point.get('y') is not None else '不明', source])
+            source = {'printed':'明記','estimated':'推定','cached':'Office保存値'}.get(point.get('source'),'不明')
+            points.append([group.get('name') or '名称なし', point.get('x') if point.get('x') is not None else '不明', point.get('y') if point.get('y') is not None else '不明', source])
     if points:
         parts.append(table([['系列', a.get('x_axis') or 'X', a.get('y_axis') or 'Y','値の根拠'], *points]))
     edges = a.get('edges')
@@ -116,23 +116,33 @@ def build(report):
         paragraphs(report['body'],markdown=doc['format']!='txt')
     # Office text and rendered pages do not share a reliable heading map.
     stack.clear()
+    for chart in report.get('charts',[]):
+        _, content, warnings = visual({'analysis':chart,'kind':'chart'})
+        add('chart',content,extraction='native',data=chart,warnings=warnings)
     for page in report['pages']:
         n = page['page']
         native = report.get('native_blocks',{}).get(str(n),[])
         if not native and (not report['body'] or page['ocr']):
+            start=len(blocks)
             paragraphs(page['text'],n,'ocr' if page['ocr'] else 'native')
+            if page.get('quality'):
+                for block in blocks[start:]:
+                    block['quality']=page['quality']
         ordered = [(b['bbox'][1]/b['size'][1], 'native', b) for b in native]
         ordered.extend((f['box'][1]/page['image_size'][1], 'figure', f)
                        for f in report['figures'] if f['page']==n)
         for _, source, f in sorted(ordered,key=lambda item:item[0]):
             if source=='native':
-                add('paragraph',f['content'],n,bbox=f['bbox'],page_size=f['size'],unit='pt')
+                add('table' if 'rows' in f else 'paragraph',f['content'],n,
+                    bbox=f['bbox'],page_size=f['size'],unit='pt',
+                    data={'rows':f['rows']} if 'rows' in f else None)
                 continue
             kind, content, warnings = visual(f)
             add(kind,content,n,'vision_llm' if f.get('analysis') else 'layout',
                 bbox=f['box'], unit='px', image_size=page['image_size'], data=f.get('analysis'),
                 warnings=warnings, asset=f['path'])
-    return dict(schema_version='1.0', document=doc, blocks=blocks, warnings=report['warnings'],
+    return dict(ocr_pages=[dict(page=p['page'],**p['quality']) for p in report['pages'] if p.get('quality')],
+                schema_version='1.1', document=doc, blocks=blocks, warnings=report['warnings'],
                 mode=report['mode'],model=report['model'],seconds=report['seconds'])
 
 

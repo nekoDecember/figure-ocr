@@ -1,3 +1,6 @@
+import os
+import secrets
+import base64
 import document
 import hashlib
 from starlette.background import BackgroundTask
@@ -110,6 +113,8 @@ def worker(stop):
 
 @asynccontextmanager
 async def lifespan(app):
+    if os.getenv('OCR_BIND_IP','127.0.0.1') != '127.0.0.1' and not API_KEY:
+        raise RuntimeError('LAN公開にはOCR_API_KEYを設定してください。')
     db('create table if not exists jobs(id text primary key,name,ext,mode,signature,parent,state,message,expires)')
     if 'expires' not in {c['name'] for c in db('pragma table_info(jobs)')}:
         db('alter table jobs add column expires real')
@@ -125,11 +130,37 @@ async def lifespan(app):
         thread.join(3)
 
 
+API_KEY = os.getenv('OCR_API_KEY','').strip().encode()
 app=FastAPI(lifespan=lifespan)
+
+
+def authorized(headers):
+    if not API_KEY:
+        return True
+    token = headers.get('x-api-key','').encode()
+    scheme, _, value = headers.get('authorization','').partition(' ')
+    if scheme.lower() == 'bearer':
+        token = value.encode()
+    elif scheme.lower() == 'basic':
+        try:
+            user, _, token = base64.b64decode(value,validate=True).partition(b':')
+        except ValueError:
+            return False
+        if user != b'ocr':
+            return False
+    return secrets.compare_digest(token, API_KEY)
+
+
+@app.get('/healthz',include_in_schema=False)
+def health():
+    return {'status':'ok'}
 
 
 @app.middleware('http')
 async def no_store(request, call_next):
+    if request.url.path != '/healthz' and not authorized(request.headers):
+        return JSONResponse({'detail':'APIキーを確認してください。'},status_code=401,
+                            headers={'WWW-Authenticate':'Basic realm="Figure OCR"','Cache-Control':'no-store'})
     response=await call_next(request)
     response.headers['Cache-Control']='no-store'
     return response
