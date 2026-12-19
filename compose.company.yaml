@@ -10,4 +10,4 @@ services:
 networks:
   default:
     external: true
-    name: ${OCR_NETWORK:-bridge-common}
+    name: ${OCR_NETWORK:-bridge_common}

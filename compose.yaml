@@ -12,7 +12,7 @@ services:
       context: .
       args: *proxy
     ports:
-      - "127.0.0.1:${PORT:-18765}:8000"
+      - "${OCR_BIND_IP:-127.0.0.1}:${PORT:-18765}:8000"
     tmpfs:
       - /data:uid=1000,gid=1000,mode=0700,size=1g
       - /tmp:mode=1777,size=512m

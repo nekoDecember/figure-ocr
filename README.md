@@ -17,14 +17,37 @@ cd figure-ocr
 
 ```sh
 cp -n .env.company.example .env
-docker network inspect bridge-common --format '{{.Name}}'
+docker network inspect bridge_common --format '{{.Name}}'
 ```
 
-- ネットワーク名が `bridge_common` の場合は `.env` の `OCR_NETWORK=bridge_common` に変更します。ネットワークは既存のものを指定してください。Composeは作成・削除しません。
+- 既存の `.env` でも `OCR_NETWORK=bridge_common` を指定してください。ネットワークは既存のものを指定してください。Composeは作成・削除しません。
 - `COMPOSE_FILE=compose.company.yaml` を設定すると共有ネットワーク用の構成を使います。起動時に追加のオプションは不要です。
 - 外向きの通信にプロキシが必要なら、シェルまたは `.env` に `HTTP_PROXY` と必要に応じて `HTTPS_PROXY` を設定します。小文字の設定が優先されます。HTTPS用を省略した場合はHTTP用を使います。ビルド時と実行時の両方に反映します。
 - 同じネットワークのLiteLLMには `LITELLM_BASE_URL=http://litellm:4000/v1` のように指定します。別名なら `NO_PROXY` にホスト名を追加します。大文字と小文字の除外リストを結合し、localhost、figure-ocr、litellm などは常に除外します。
 - 初回ビルドではDocker Hub、Debian、PyPI、Hugging Faceへの接続が必要です。ベースイメージの取得に失敗する場合はDocker Engine側のプロキシ設定も確認してください。ビルド中は共有ネットワークのDNS名に依存せず、ビルダーから到達できるプロキシを指定してください。
+
+### 社内LANから使う場合
+
+`bridge_common` はコンテナ間の通信用です。別のPCから使う場合は、Dockerホストに割り当てられた社内LAN側のIPv4アドレスを `.env` の `OCR_BIND_IP` に設定します。たとえばホストが `192.0.2.10` なら次のように設定します。例のIPは実際の値に置き換えてください。
+
+```dotenv
+COMPOSE_FILE=compose.company.yaml
+OCR_NETWORK=bridge_common
+OCR_BIND_IP=192.0.2.10
+PORT=18765
+```
+
+以前の設定を使っている場合はネットワーク名も確認してください。APIには認証がありません。接続できる人は他の人のジョブや一時保存中の結果も閲覧・削除できます。ホストのファイアウォールや既存の認証付きプロキシで、利用を許可した端末に接続を限定してください。
+
+起動後、ホストと利用するPCの両方で画面とAPIを確認します。以下はPOSIXシェル用です。
+
+```sh
+base=http://192.0.2.10:18765
+curl --noproxy '*' -fsS "$base/" -o /dev/null
+printf 'OCR test' | curl --noproxy '*' -fsS -F 'file=@-;filename=test.txt' -F mode=fast "$base/v1/ocr"
+```
+
+画面は `$base/`、API仕様は `$base/docs` です。LAN側のIPだけで待ち受けると、ホスト自身からもそのIPでアクセスします。Docker EngineをWSL内で動かしている場合は、Windows側のLANアドレスを直接指定できないことがあります。Windows側の転送設定とファイアウォールも確認してください。
 
 ### 起動と更新
 
@@ -42,7 +65,7 @@ docker compose up -d --build --wait
 curl --noproxy figure-ocr -fsS -F file=@sample.pdf -F output=json http://figure-ocr:8000/v1/ocr
 ```
 
-ホスト側は127.0.0.1のみで待ち受けます。APIに認証はありません。同じ共有ネットワークのコンテナからは一時保存中の結果も取得できるため、接続元を信頼できる環境で使用してください。専用ネットワークを使う場合のみ `OCR_SUBNET` でサブネットを変更できます。
+既定ではホスト側は127.0.0.1のみで待ち受けます。APIに認証はありません。同じ共有ネットワークのコンテナからは一時保存中の結果も取得できるため、接続元を信頼できる環境で使用してください。専用ネットワークを使う場合のみ `OCR_SUBNET` でサブネットを変更できます。
 
 更新は `git pull --ff-only` の後に同じ起動コマンドを実行します。停止は `docker compose down` です。単体版のComposeでは `docker compose` を `docker-compose` に読み替えてください。
 
