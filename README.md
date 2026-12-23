@@ -93,7 +93,7 @@ MD、TXT、CSVは文字だけを読み込みます。参照先の画像は取得
 
 - LITELLM_BASE_URL にはコンテナから到達できるURLを指定します。例は http://host.docker.internal:4000/v1 です。Colimaの場合は host.lima.internal 等、環境に合わせて変更してください。末尾に /chat/completions が追加されます。
 - LITELLM_API_KEY に認証キーを設定します。キーを画面や結果に記録しません。
-- LITELLM_MODEL は画像を受け取れるモデルの登録名です。初期値は gpt6.2-terra です。
+- LITELLM_MODEL は画像を受け取れるモデルの登録名です。初期値は gpt-6.1-terra です。
 
 未取得の画像は再解析できます。外部LLMでの保存については接続先の設定を確認してください。
 

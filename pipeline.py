@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 
 ROOT = Path('/data')
 URL = os.getenv('LITELLM_BASE_URL', '').rstrip('/')
-MODEL = os.getenv('LITELLM_MODEL', 'gpt6.2-terra')
+MODEL = os.getenv('LITELLM_MODEL', 'gpt-6.1-terra')
 OFFICE = {'.doc','.docx','.ppt','.pptx','.xls','.xlsx'}
 TEXT = {'.txt','.csv','.md'}
 FORMATS = OFFICE | TEXT | {'.pdf','.jpeg','.jpg','.png','.webp','.tiff','.tif','.bmp'}

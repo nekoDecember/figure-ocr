@@ -23,7 +23,7 @@ services:
       OCR_BIND_IP: ${OCR_BIND_IP:-127.0.0.1}
       LITELLM_BASE_URL: ${LITELLM_BASE_URL:-}
       LITELLM_API_KEY: ${LITELLM_API_KEY:-}
-      LITELLM_MODEL: ${LITELLM_MODEL:-gpt6.2-terra}
+      LITELLM_MODEL: ${LITELLM_MODEL:-gpt-6.1-terra}
     restart: unless-stopped
     init: true
     healthcheck:
