@@ -121,3 +121,11 @@ with pdf.open() as doc:
     blocks=app.p.native_blocks(doc[0],'standard')
     assert any(b.get('rows') and b['rows'][2][1]=='cell-2-1' for b in blocks)
 print('PDF table OK')
+
+# Single-frame JPEG readers may not expose n_frames.
+from PIL import Image
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'single.jpg'
+    Image.new('RGB', (90, 60), 'white').save(path)
+    page, = app.p.pages(path, 'standard', {})
+    assert page[1].size == (90, 60) and page[2]

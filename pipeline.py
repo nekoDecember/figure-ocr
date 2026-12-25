@@ -119,9 +119,10 @@ def pages(src, mode, report):
                 yield text, render(page,3 if scan else 2) if scan or (visual and mode!='fast') else None,scan
     else:
         with Image.open(src) as obj:
-            if obj.n_frames>250:
+            frames = getattr(obj, 'n_frames', 1)
+            if frames>250:
                 raise ValueError('画像は250枚までです。')
-            for i in range(obj.n_frames):
+            for i in range(frames):
                 obj.seek(i)
                 im=ImageOps.exif_transpose(obj).convert('RGBA')
                 background=Image.new('RGB', im.size, 'white')
