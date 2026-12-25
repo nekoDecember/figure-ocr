@@ -13,6 +13,14 @@ def table(rows):
     return '\n'.join([line(rows[0]), line(['---'] * len(rows[0])), *map(line, rows[1:])])
 
 
+def axis_label(axis, fallback):
+    if isinstance(axis,dict):
+        label=axis.get('label') or axis.get('name') or fallback
+        unit=axis.get('unit')
+        return f'{label}（{unit}）' if unit else label
+    return axis if isinstance(axis,str) and axis else fallback
+
+
 def visual(f):
     a = f.get('analysis') or {}
     kind = str(a.get('type') or f['kind']).lower()
@@ -39,7 +47,7 @@ def visual(f):
             source = {'printed':'明記','estimated':'推定','cached':'Office保存値'}.get(point.get('source'),'不明')
             points.append([group.get('name') or '名称なし', point.get('x') if point.get('x') is not None else '不明', point.get('y') if point.get('y') is not None else '不明', source])
     if points:
-        parts.append(table([['系列', a.get('x_axis') or 'X', a.get('y_axis') or 'Y','値の根拠'], *points]))
+        parts.append(table([['系列', axis_label(a.get('x_axis'),'X'), axis_label(a.get('y_axis'),'Y'),'値の根拠'], *points]))
     edges = a.get('edges')
     for edge in edges if isinstance(edges,list) else []:
         if isinstance(edge,dict) and edge.get('from') and edge.get('to'):
