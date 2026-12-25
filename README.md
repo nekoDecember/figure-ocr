@@ -45,7 +45,7 @@ OCR_BIND_IP=192.0.2.10
 PORT=18765
 ```
 
-以前の設定を使っている場合はネットワーク名も確認してください。APIには認証がありません。接続できる人は他の人のジョブや一時保存中の結果も閲覧・削除できます。ホストのファイアウォールや既存の認証付きプロキシで、利用を許可した端末に接続を限定してください。
+以前の設定を使っている場合はネットワーク名も確認してください。`OCR_API_KEY` を必ず設定してください。共有キーを持つ人は他の人のジョブや一時保存中の結果も閲覧・削除できます。ホストのファイアウォールや既存の認証付きプロキシで、利用を許可した端末に接続を限定してください。
 
 起動後、ホストと利用するPCの両方で画面とAPIを確認します。以下はPOSIXシェル用です。
 
@@ -136,7 +136,7 @@ curl -H "X-API-Key: $OCR_API_KEY" -fsS -F file=@sample.pdf -F output=json \
 - `type` は heading、paragraph、code、table、chart、diagram、picture、page です。本文は content に入ります。Markdown形式の見出しは level と parent で階層を表します。PDFの見出し階層は推測しません。
 - `page` は1始まりです。Officeの描画結果はLibreOffice変換後のページです。AnyDocの本文など位置が分からない要素は null です。bbox は左上原点で左、上、右、下の順です。PDF本文は pt と page_size、図表は px と image_size を使います。
 - `extraction` は native（直接抽出）、ocr、vision_llm（画像のAI解釈）、layout（領域検出のみ）です。図表の asset はZIP内のパスです。画像を残す場合は最初からZIPを取得してください。
-- `data` は表の rows、グラフの series、構成図の nodes と edges などです。画像解析では各点の source を printed、estimated、unknown に分けるようモデルに指示します。モデルの応答によって項目が欠ける場合があります。LiteLLM未設定時は図表の解釈は付きません。
+- `data` は表の rows、グラフの series、構成図の nodes と edges などです。`texts` は画像内の文字、`measurements` はスケールバーなどから換算した推定寸法と根拠です。三角図など2軸で表せない図の値は `rows` に入ります。スキャンや画像では、ローカルの文字認識と画像解析で同じ単位の数値が食い違うと `warnings` に両方の値を記録します。すべての誤読を検出するものではありません。画像解析では各点の source を printed、estimated、unknown に分けるようモデルに指示します。モデルの応答によって項目が欠ける場合があります。LiteLLM未設定時は図表の解釈は付きません。
 - 非同期の GET /results/{id} は従来のJSONです。プレビューには preview=true を追加します。プレビューでは図表解析がまだ終わっていない場合があります。
 
 - X-Warning-Count は警告の件数です。詳細はJSONで確認できます。

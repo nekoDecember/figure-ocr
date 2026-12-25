@@ -129,3 +129,21 @@ with tempfile.TemporaryDirectory() as tmp:
     Image.new('RGB', (90, 60), 'white').save(path)
     page, = app.p.pages(path, 'standard', {})
     assert page[1].size == (90, 60) and page[2]
+print('JPEG OK')
+
+from document import conflicts
+assert len(conflicts('5.99kV WD 4.3mm FOV:25.6x19.2um','5.00 kV\nWD 4.3 mm'))==1
+assert conflicts('10 kg 20 kg','10 kg 30 mm')==[]
+_, content, _ = visual(dict(kind='chart',analysis=dict(
+    description='d',texts=['5.00 kV'],rows=[['点','A','根拠'],['S1',70,'推定']],
+    measurements=[dict(target='粒子',value=1.7,unit='µm',basis='1 µm = 50 px'),dict(target='x')],
+    series=[dict(name='s',points=[dict(x={'A':20,'B':10},y=70,source='estimated')])])))
+assert '約1.7 µm' in content and '5.00 kV' in content and '| S1 | 70 | 推定 |' in content
+assert 'A 20、B 10' in content and '{' not in content
+visual(dict(kind='chart',analysis=dict(description='d',texts='bad',measurements='bad',rows='bad')))
+report=dict(document=dict(filename='a.jpg',format='jpg'),body='',warnings=[],mode='standard',model='m',seconds={},
+    pages=[dict(page=1,text='5.99kV',ocr=True,quality=None,image_size=[90,60])],
+    figures=[dict(page=1,kind='picture',box=[0,0,90,60],path='p.png',analysis=dict(description='d',texts=['5.00 kV']))])
+import document
+assert any('5.99kV' in w for b in document.build(report)['blocks'] for w in b['warnings'])
+print('Evidence OK')

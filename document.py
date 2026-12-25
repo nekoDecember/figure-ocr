@@ -21,6 +21,29 @@ def axis_label(axis, fallback):
     return axis if isinstance(axis,str) and axis else fallback
 
 
+NUMBER = re.compile(r'(?<![\w.])(\d+(?:[.,]\d+)*)\s*([A-Za-zµμ%℃°]+)?')
+
+
+def conflicts(ocr, seen):
+    """Values whose unit matches the OCR text but whose digits differ slightly."""
+    def values(text):
+        return {(v,(u or '').replace('μ','µ')) for v,u in NUMBER.findall(text)}
+    local, vision = values(ocr), values(seen)
+    found = []
+    for value,unit in sorted(vision-local):
+        near = [v for v,u in local-vision if unit and u==unit and len(v)==len(value)
+                and sum(a!=b for a,b in zip(v,value))<=2]
+        if len(near)==1:
+            found.append(f'文字認識は「{near[0]}{unit}」、画像解析は「{value}{unit}」と読み取りました。原図を確認してください。')
+    return found
+
+
+def cell(value):
+    if isinstance(value,dict):
+        return '、'.join(f'{k} {v}' for k,v in value.items())
+    return value if value is not None else '不明'
+
+
 def visual(f):
     a = f.get('analysis') or {}
     kind = str(a.get('type') or f['kind']).lower()
@@ -45,9 +68,19 @@ def visual(f):
             if not isinstance(point,dict):
                 continue
             source = {'printed':'明記','estimated':'推定','cached':'Office保存値'}.get(point.get('source'),'不明')
-            points.append([group.get('name') or '名称なし', point.get('x') if point.get('x') is not None else '不明', point.get('y') if point.get('y') is not None else '不明', source])
+            points.append([group.get('name') or '名称なし', cell(point.get('x')), cell(point.get('y')), source])
     if points:
         parts.append(table([['系列', axis_label(a.get('x_axis'),'X'), axis_label(a.get('y_axis'),'Y'),'値の根拠'], *points]))
+    sizes = a.get('measurements')
+    sizes = [[m['target'], f"約{m['value']} {m.get('unit') or ''}".strip(), m.get('basis') or '不明']
+             for m in (sizes if isinstance(sizes,list) else [])
+             if isinstance(m,dict) and m.get('target') and m.get('value') is not None]
+    if sizes:
+        parts.append(table([['測定対象','推定値','推定の根拠'], *sizes]))
+    texts = a.get('texts')
+    texts = [str(t).strip() for t in (texts if isinstance(texts,list) else []) if str(t).strip()]
+    if texts:
+        parts.append('画像内の文字: ' + ' ／ '.join(texts))
     edges = a.get('edges')
     for edge in edges if isinstance(edges,list) else []:
         if isinstance(edge,dict) and edge.get('from') and edge.get('to'):
@@ -146,6 +179,11 @@ def build(report):
                     data={'rows':f['rows']} if 'rows' in f else None)
                 continue
             kind, content, warnings = visual(f)
+            if page['ocr'] and f.get('analysis'):
+                seen = f['analysis'].get('texts')
+                found = conflicts(page['text'],'\n'.join(map(str,seen))) if isinstance(seen,list) else []
+                warnings = warnings + found
+                content = '\n\n'.join([content, *('※ '+w for w in found)])
             add(kind,content,n,'vision_llm' if f.get('analysis') else 'layout',
                 bbox=f['box'], unit='px', image_size=page['image_size'], data=f.get('analysis'),
                 warnings=warnings, asset=f['path'])
