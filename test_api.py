@@ -147,3 +147,31 @@ report=dict(document=dict(filename='a.jpg',format='jpg'),body='',warnings=[],mod
 import document
 assert any('5.99kV' in w for b in document.build(report)['blocks'] for w in b['warnings'])
 print('Evidence OK')
+
+assert not conflicts('10\nSample', '20\nSample')
+assert not conflicts('10 mm', '11 mm 12 mm')
+assert len(conflicts('10 mm 100 mm', '11 mm 101 mm')) == 2
+assert not conflicts('5.00 kV 1.0 μm', '5,00 kV 1 µm')
+assert len(conflicts('温度−5℃', '温度5 °C')) == 1
+assert len(conflicts('電圧5.99kV', '電圧5.00kV')) == 1
+_, content, _ = visual(dict(kind='chart', analysis=dict(
+    texts=[None, {}, 0, False], rows=[['点','A','B'], None, ['S1', 0], ['S2', None, 5]],
+    measurements=[dict(target='x', value=[]), dict(target='y', value=0, basis={})],
+    series=[dict(points=[dict(x=0, y=1, source=[])])])))
+assert '| S1 | 0 | 不明 |' in content and '| S2 | 不明 | 5 |' in content
+assert '画像内の文字: 0' in content and '| y | 約0 | 不明 |' in content
+assert all(bad not in content for bad in ('None', '{}', 'False', '[]'))
+from terra_check import compare
+diff = compare([['点','CaO','SiO₂ (%)','Al₂O₃'], ['S1','10%',69,20]],
+               {'S1':[70,20,10], 'S2':[20,65,15]})
+assert [v['delta'] for v in diff['S1'].values()] == [-1,0,0]
+assert all(v['delta'] is None for v in diff['S2'].values())
+print('Extraction and comparison OK')
+
+# Five percent of the short side, clipped to the page edges.
+import numpy as np
+with patch.object(app.p, 'session') as session:
+    session.return_value.run.return_value = (
+        np.array([[6]]), np.array([[[8,128,632,512]]]), np.array([[.9]]))
+    assert app.p.detect(Image.new('RGB',(640,1280))) == [('picture',(0,224,640,1056))]
+print('Crop OK')

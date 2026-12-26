@@ -21,21 +21,51 @@ def axis_label(axis, fallback):
     return axis if isinstance(axis,str) and axis else fallback
 
 
-NUMBER = re.compile(r'(?<![\w.])(\d+(?:[.,]\d+)*)\s*([A-Za-zµμ%℃°]+)?')
+NUMBER = re.compile(r'(?<![A-Za-z0-9.,+−-])([+−-]?\d+(?:[.,]\d+)*)[ \t]*([A-Za-zµμ%℃°]+)(?![A-Za-z0-9])')
 
 
 def conflicts(ocr, seen):
-    """Values whose unit matches the OCR text but whose digits differ slightly."""
+    """Only compare unmatched readings with an unambiguous counterpart."""
     def values(text):
-        return {(v,(u or '').replace('μ','µ')) for v,u in NUMBER.findall(text)}
+        result = {}
+        for value, unit in NUMBER.findall(text):
+            unit = unit.replace('μ','µ').replace('℃','°C')
+            value = value.replace('−','-').lstrip('+')
+            # A single comma before one or two digits is a decimal separator.
+            key = re.sub(r'^(-?\d+),(\d{1,2})$', r'\1.\2', value)
+            if '.' in key:
+                key = key.rstrip('0').rstrip('.')
+            result.setdefault(unit, {})[key] = value
+        return result
+
+    def candidates(readings, other):
+        groups = {}
+        for key in readings.keys() - other.keys():
+            value = readings[key]
+            groups.setdefault(len(value.lstrip('-')), []).append(value)
+        return groups
+
     local, vision = values(ocr), values(seen)
     found = []
-    for value,unit in sorted(vision-local):
-        near = [v for v,u in local-vision if unit and u==unit and len(v)==len(value)
-                and sum(a!=b for a,b in zip(v,value))<=2]
-        if len(near)==1:
-            found.append(f'文字認識は「{near[0]}{unit}」、画像解析は「{value}{unit}」と読み取りました。原図を確認してください。')
+    for unit in sorted(local.keys() & vision.keys()):
+        left = candidates(local[unit], vision[unit])
+        right = candidates(vision[unit], local[unit])
+        for width in sorted(left.keys() & right.keys()):
+            if len(left[width]) != 1 or len(right[width]) != 1:
+                continue
+            a, b = left[width][0], right[width][0]
+            if sum(i!=j for i,j in zip(a.lstrip('-'), b.lstrip('-'))) <= 2:
+                found.append(f'文字認識は「{a}{unit}」、画像解析は「{b}{unit}」と読み取りました。原図を確認してください。')
     return found
+
+
+def valid_value(value):
+    return type(value) in (int,float) or isinstance(value,str) and bool(value.strip())
+
+
+def printed_texts(analysis):
+    texts = analysis.get('texts')
+    return [str(t).strip() for t in texts if valid_value(t)] if isinstance(texts,list) else []
 
 
 def cell(value):
@@ -57,8 +87,10 @@ def visual(f):
         warnings.append('画像解析に失敗しました。' if f.get('error') else '画像の内容は未解析です。')
     parts = [str(x) for x in (a.get('title'), a.get('description')) if x]
     rows = a.get('rows')
-    if isinstance(rows,list) and rows and all(isinstance(row,list) for row in rows):
-        parts.append(table(rows))
+    if isinstance(rows,list) and rows and isinstance(rows[0],list) and rows[0]:
+        width = len(rows[0])
+        parts.append(table([[cell(v) for v in row] + ['不明']*(width-len(row))
+                            for row in rows if isinstance(row,list) and row]))
     points = []
     series = a.get('series')
     for group in series if isinstance(series,list) else []:
@@ -67,18 +99,21 @@ def visual(f):
         for point in group['points']:
             if not isinstance(point,dict):
                 continue
-            source = {'printed':'明記','estimated':'推定','cached':'Office保存値'}.get(point.get('source'),'不明')
+            source = {'printed':'明記','estimated':'推定','cached':'Office保存値'}.get(str(point.get('source')),'不明')
             points.append([group.get('name') or '名称なし', cell(point.get('x')), cell(point.get('y')), source])
     if points:
         parts.append(table([['系列', axis_label(a.get('x_axis'),'X'), axis_label(a.get('y_axis'),'Y'),'値の根拠'], *points]))
-    sizes = a.get('measurements')
-    sizes = [[m['target'], f"約{m['value']} {m.get('unit') or ''}".strip(), m.get('basis') or '不明']
-             for m in (sizes if isinstance(sizes,list) else [])
-             if isinstance(m,dict) and m.get('target') and m.get('value') is not None]
+    sizes = []
+    measurements = a.get('measurements')
+    for m in measurements if isinstance(measurements,list) else []:
+        if not isinstance(m,dict) or not valid_value(m.get('target')) or not valid_value(m.get('value')):
+            continue
+        unit = m.get('unit') if isinstance(m.get('unit'),str) else ''
+        basis = m.get('basis') if valid_value(m.get('basis')) else '不明'
+        sizes.append([m['target'], f"約{m['value']} {unit}".strip(), basis])
     if sizes:
         parts.append(table([['測定対象','推定値','推定の根拠'], *sizes]))
-    texts = a.get('texts')
-    texts = [str(t).strip() for t in (texts if isinstance(texts,list) else []) if str(t).strip()]
+    texts = printed_texts(a)
     if texts:
         parts.append('画像内の文字: ' + ' ／ '.join(texts))
     edges = a.get('edges')
@@ -180,8 +215,7 @@ def build(report):
                 continue
             kind, content, warnings = visual(f)
             if page['ocr'] and f.get('analysis'):
-                seen = f['analysis'].get('texts')
-                found = conflicts(page['text'],'\n'.join(map(str,seen))) if isinstance(seen,list) else []
+                found = conflicts(page['text'],'\n'.join(printed_texts(f['analysis'])))
                 warnings = warnings + found
                 content = '\n\n'.join([content, *('※ '+w for w in found)])
             add(kind,content,n,'vision_llm' if f.get('analysis') else 'layout',
